@@ -1,18 +1,42 @@
-name: Build Android Country-Box
+
+name: Build Android
+
 on:
-  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch: # Permite rodar manualmente pelo botão no GitHub
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Baixar codigo
         uses: actions/checkout@v4
-      - name: instalar dependências
-        run: sudo apt update && sudo apt install -y cmake ninja-build clang
+
+      - name: Configurar Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+          add-to-path: false
+
+      - name: Instalar dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+
       - name: Compilar
-        run: cmake -B build -S android -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4
+        run: |
+          cmake -B build -S android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=${{ steps.setup-ndk.outputs.ndk-path }}/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j4
+
       - name: Salvar arquivos
         uses: actions/upload-artifact@v4
         with:
-          name: country-box-android
-          path: build
+          name: DKNINTENDOWII-android-build
+          path: build/
