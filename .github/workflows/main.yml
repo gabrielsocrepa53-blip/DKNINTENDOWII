@@ -1,0 +1,21 @@
+name: Build Android Country-Box
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build with CMake
+        run: |
+          mkdir -p build
+          cd build
+          cmake ../android -DCMAKE_BUILD_TYPE=Release
+          cmake --build . -j4
