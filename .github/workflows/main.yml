@@ -20,18 +20,23 @@ jobs:
         with:
           key: ${{ runner.os }}-ndk-arm64
 
-      - name: Instalar Ninja e Ccache
+      - name: Instalar dependências e VMA
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build ccache
+          sudo apt-get install -y ninja-build ccache curl
+          mkdir -p third_party/vma
+          curl -L https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/master/include/vk_mem_alloc.h -o third_party/vma/vk_mem_alloc.h
 
       - name: Compilar
         run: |
+          VMA_DIR="$(pwd)/third_party/vma"
           cmake -B build -S android -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-24 \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_C_FLAGS="-I${VMA_DIR}" \
+            -DCMAKE_CXX_FLAGS="-I${VMA_DIR}" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_BUILD_TYPE=Release \
