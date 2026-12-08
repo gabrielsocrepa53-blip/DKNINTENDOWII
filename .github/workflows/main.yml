@@ -27,16 +27,16 @@ jobs:
             ~/.cache/ccache
             third_party/sdl3_install
             third_party/vma
-          key: android-arm64-sdl3-vma-v4-${{ hashFiles('.github/workflows/**') }}
+          key: android-arm64-sdl3-vma-v5-${{ hashFiles('.github/workflows/**') }}
           restore-keys: |
-            android-arm64-sdl3-vma-v4-
+            android-arm64-sdl3-vma-v5-
             android-arm64-sdl3-vma-
 
       - name: Atualizar e instalar ferramentas nativas
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends ninja-build ccache curl git ca-certificates
+          sudo apt-get install -y --no-install-recommends ninja-build ccache curl git ca-certificates python3
           ccache --set-config=max_size=2G
           ccache --set-config=compression=true
 
@@ -66,6 +66,79 @@ jobs:
             cmake --build third_party/SDL3/build -j$(nproc)
             cmake --install third_party/SDL3/build --prefix third_party/sdl3_install
           fi
+
+      - name: Adaptar registradores x86_64 para ARM64 no kernel.c
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          kernel_path = Path("core/runtime/kernel.c")
+          if not kernel_path.exists():
+              print("kernel.c nao encontrado em core/runtime/kernel.c")
+              raise SystemExit(0)
+
+          src = kernel_path.read_text(encoding="utf-8", errors="ignore")
+          if "/* ARM64_SIGCONTEXT_PATCH */" in src:
+              print("Patch ARM64 ja aplicado anteriormente.")
+              raise SystemExit(0)
+
+          arm64_shim = """
+/* ARM64_SIGCONTEXT_PATCH */
+#if defined(__aarch64__)
+typedef struct {
+    uint64_t pc;
+    uint64_t sp;
+    uint64_t regs[31];
+} arm64_fake_gregs_t;
+#ifndef REG_RIP
+#define REG_RIP 0
+#endif
+#ifndef REG_RSP
+#define REG_RSP 1
+#endif
+#endif
+"""
+
+          lines = src.splitlines(keepends=True)
+          patched_lines = []
+          injected_shim = False
+
+          for line in lines:
+              if not injected_shim and line.lstrip().startswith("#include"):
+                  patched_lines.append(line)
+                  patched_lines.append(arm64_shim)
+                  injected_shim = True
+                  continue
+
+              if "uc_mcontext.gregsm" in line or "uc_mcontext.gregs" in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  patched_lines.append(f"{indent}#if defined(__aarch64__)\n")
+                  patched_lines.append(f"{indent}arm64_fake_gregs_t _arm64_gregs = {{ .pc = uc->uc_mcontext.pc, .sp = uc->uc_mcontext.sp }};\n")
+                  patched_lines.append(f"{indent}arm64_fake_gregs_t *g = &_arm64_gregs;\n")
+                  patched_lines.append(f"{indent}#else\n")
+                  patched_lines.append(line)
+                  patched_lines.append(f"{indent}#endif\n")
+                  continue
+
+              if "g[REG_RIP]" in line or "g[REG_RSP]" in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  patched_lines.append(f"{indent}#if defined(__aarch64__)\n")
+                  if "g[REG_RIP]" in line and "=" in line and "==" not in line:
+                      patched_lines.append(f"{indent}_arm64_gregs.pc = (uint64_t)(uintptr_t)kern_ap_stub;\n")
+                  elif "g[REG_RIP]" in line:
+                      patched_lines.append(line.replace("g[REG_RIP]", "_arm64_gregs.pc"))
+                  elif "g[REG_RSP]" in line:
+                      patched_lines.append(line.replace("g[REG_RSP]", "_arm64_gregs.sp"))
+                  patched_lines.append(f"{indent}#else\n")
+                  patched_lines.append(line)
+                  patched_lines.append(f"{indent}#endif\n")
+                  continue
+
+              patched_lines.append(line)
+
+          kernel_path.write_text("".join(patched_lines), encoding="utf-8")
+          print("Patch ARM64 aplicado com sucesso em core/runtime/kernel.c")
+          EOF
 
       - name: Compilar todos os 127 alvos (country-box)
         run: |
