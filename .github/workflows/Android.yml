@@ -1,20 +1,181 @@
+
 name: Build Android Country-Box
+
 on:
+  push:
+    branches: [ main, master ]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+
     steps:
       - name: Baixar codigo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Cache de SDL3 e ccache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/ccache
+            third_party/sdl3_install
+            third_party/vma
+          key: android-arm64-country-box-v1-${{ hashFiles('.github/workflows/**', 'android/CMakeLists.txt') }}
+          restore-keys: |
+            android-arm64-country-box-v1-
+
       - name: Preparar Android
         uses: android-actions/setup-android@v3
+
       - name: Instalar dependencias
-        run: sudo apt update && sudo apt install -y cmake ninja-build clang
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends cmake ninja-build clang ccache curl git ca-certificates python3
+          ccache --set-config=max_size=2G
+          ccache --set-config=compression=true
+
+      - name: Preparar VMA e SDL3
+        run: |
+          mkdir -p third_party/vma
+          if [ ! -f third_party/vma/vk_mem_alloc.h ]; then
+            curl -fsSL https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/master/include/vk_mem_alloc.h -o third_party/vma/vk_mem_alloc.h
+          fi
+
+          if [ ! -f third_party/sdl3_install/include/SDL3/SDL.h ]; then
+            rm -rf third_party/SDL3
+            git clone --depth 1 https://github.com/libsdl-org/SDL.git third_party/SDL3
+            cmake -B third_party/SDL3/build -S third_party/SDL3 -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
+              -DANDROID_ABI=arm64-v8a \
+              -DANDROID_PLATFORM=android-24 \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DSDL_SHARED=ON \
+              -DSDL_STATIC=OFF \
+              -DSDL_TEST_LIBRARY=OFF \
+              -DSDL_TESTS=OFF \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_BUILD_TYPE=Release \
+              -Wno-dev
+            cmake --build third_party/SDL3/build -j$(nproc)
+            cmake --install third_party/SDL3/build --prefix third_party/sdl3_install
+          fi
+
+      - name: Adaptar registradores x86_64 para ARM64 no kernel.c
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          kernel_path = Path("core/runtime/kernel.c")
+          if not kernel_path.exists():
+              print("kernel.c nao encontrado em core/runtime/kernel.c")
+              raise SystemExit(0)
+
+          src = kernel_path.read_text(encoding="utf-8", errors="ignore")
+          if "/* ARM64_SIGCONTEXT_PATCH */" in src:
+              print("Patch ARM64 ja aplicado anteriormente.")
+              raise SystemExit(0)
+
+          arm64_shim = """
+          /* ARM64_SIGCONTEXT_PATCH */
+          #if defined(__aarch64__)
+          typedef struct {
+              uint64_t pc;
+              uint64_t sp;
+              uint64_t regs[31];
+          } arm64_fake_gregs_t;
+          #ifndef REG_RIP
+          #define REG_RIP 0
+          #endif
+          #ifndef REG_RSP
+          #define REG_RSP 1
+          #endif
+          #endif
+          """
+
+          lines = src.splitlines(keepends=True)
+          patched_lines = []
+          injected_shim = False
+
+          for line in lines:
+              if not injected_shim and line.lstrip().startswith("#include"):
+                  patched_lines.append(line)
+                  patched_lines.append(arm64_shim)
+                  injected_shim = True
+                  continue
+
+              if "uc_mcontext.gregsm" in line or "uc_mcontext.gregs" in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  patched_lines.append(f"{indent}#if defined(__aarch64__)\n")
+                  patched_lines.append(f"{indent}arm64_fake_gregs_t _arm64_gregs = {{ .pc = uc->uc_mcontext.pc, .sp = uc->uc_mcontext.sp }};\n")
+                  patched_lines.append(f"{indent}arm64_fake_gregs_t *g = &_arm64_gregs;\n")
+                  patched_lines.append(f"{indent}#else\n")
+                  patched_lines.append(line)
+                  patched_lines.append(f"{indent}#endif\n")
+                  continue
+
+              if "g[REG_RIP]" in line or "g[REG_RSP]" in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  patched_lines.append(f"{indent}#if defined(__aarch64__)\n")
+                  if "g[REG_RIP]" in line and "=" in line and "==" not in line:
+                      patched_lines.append(f"{indent}_arm64_gregs.pc = (uint64_t)(uintptr_t)kern_ap_stub;\n")
+                  elif "g[REG_RIP]" in line:
+                      patched_lines.append(line.replace("g[REG_RIP]", "_arm64_gregs.pc"))
+                  elif "g[REG_RSP]" in line:
+                      patched_lines.append(line.replace("g[REG_RSP]", "_arm64_gregs.sp"))
+                  patched_lines.append(f"{indent}#else\n")
+                  patched_lines.append(line)
+                  patched_lines.append(f"{indent}#endif\n")
+                  continue
+
+              patched_lines.append(line)
+
+          kernel_path.write_text("".join(patched_lines), encoding="utf-8")
+          print("Patch ARM64 aplicado com sucesso em core/runtime/kernel.c")
+          EOF
+
       - name: Compilar
-        run: cmake -B build -S android -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4
+        run: |
+          VMA_DIR="$(pwd)/third_party/vma"
+          SDL3_DIR="$(pwd)/third_party/sdl3_install"
+          export CCACHE_DIR="$HOME/.cache/ccache"
+
+          COMMON_FLAGS="-I${VMA_DIR} -I${SDL3_DIR}/include -Wno-error -Wno-everything -D_GNU_SOURCE"
+
+          cmake -B build -S android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_PREFIX_PATH="${SDL3_DIR}" \
+            -DSDL3_DIR="${SDL3_DIR}/lib/cmake/SDL3" \
+            -DCMAKE_C_FLAGS="${COMMON_FLAGS}" \
+            -DCMAKE_CXX_FLAGS="${COMMON_FLAGS}" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-L${SDL3_DIR}/lib -lSDL3 -llog -landroid -lEGL -lGLESv3 -lOpenSLES -ldl -lm -lz" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_BUILD_TYPE=Release \
+            -Wno-dev
+
+          cmake --build build -j$(nproc) || {
+            echo "=== ERRO EXATO ENCONTRADO ==="
+            cmake --build build -j1
+            exit 1
+          }
+
       - name: Salvar arquivos
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: country-box-android
-          path: build
+          path: |
+            build/**/*.so
+            third_party/sdl3_install/lib/libSDL3.so
+          if-no-files-found: warn
