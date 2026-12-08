@@ -1,0 +1,20 @@
+name: Build Android Country-Box
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar codigo
+        uses: actions/checkout@v4
+      - name: Preparar Android
+        uses: android-actions/setup-android@v3
+      - name: Instalar dependencias
+        run: sudo apt update && sudo apt install -y cmake ninja-build clang
+      - name: Compilar
+        run: cmake -B build -S android -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4
+      - name: Salvar arquivos
+        uses: actions/upload-artifact@v4
+        with:
+          name: country-box-android
+          path: build
