@@ -14,8 +14,8 @@ jobs:
 
       - name: Instalar dependencias
         run: |
-          apt update
-          apt install -y cmake ninja-build clang libsdl2-dev libvulkan-dev
+        sudo apt update
+        sudo apt install -y cmake ninja-build clang libsdl2-dev libvulkan-dev
 
       - name: Compilar para Android
         run: |
