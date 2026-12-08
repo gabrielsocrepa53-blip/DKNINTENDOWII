@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Baixar código
+      - name: Baixar código do projeto
         uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -18,25 +18,42 @@ jobs:
       - name: Configurar Cache de Compilação (ccache)
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ${{ runner.os }}-ndk-arm64
+          key: ${{ runner.os }}-ndk-arm64-sdl3
 
-      - name: Instalar dependências e VMA
+      - name: Instalar ferramentas e VMA
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build ccache curl
+          sudo apt-get install -y ninja-build ccache curl git
           mkdir -p third_party/vma
           curl -L https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/master/include/vk_mem_alloc.h -o third_party/vma/vk_mem_alloc.h
 
-      - name: Compilar
+      - name: Baixar e Compilar SDL3 para Android
+        run: |
+          git clone --depth 1 https://github.com/libsdl-org/SDL.git third_party/SDL3
+          cmake -B third_party/SDL3/build -S third_party/SDL3 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build third_party/SDL3/build -j$(nproc)
+          cmake --install third_party/SDL3/build --prefix third_party/sdl3_install
+
+      - name: Compilar Projeto (country-box)
         run: |
           VMA_DIR="$(pwd)/third_party/vma"
+          SDL3_DIR="$(pwd)/third_party/sdl3_install"
           cmake -B build -S android -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-24 \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_C_FLAGS="-I${VMA_DIR}" \
-            -DCMAKE_CXX_FLAGS="-I${VMA_DIR}" \
+            -DCMAKE_PREFIX_PATH="${SDL3_DIR}" \
+            -DSDL3_DIR="${SDL3_DIR}/lib/cmake/SDL3" \
+            -DCMAKE_C_FLAGS="-I${VMA_DIR} -I${SDL3_DIR}/include" \
+            -DCMAKE_CXX_FLAGS="-I${VMA_DIR} -I${SDL3_DIR}/include" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-L${SDL3_DIR}/lib -lSDL3" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_BUILD_TYPE=Release \
@@ -47,5 +64,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DKNINTENDOWII-android-build
-          path: build/
+          path: |
+            build/
+            third_party/sdl3_install/lib/libSDL3.so
           compression-level: 1
